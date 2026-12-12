@@ -6,8 +6,6 @@
 #include <string.h>
 #include <stdint.h>
 
-#define BA_ALIGN_MASK ((size_t)(BA_DEFAULT_ALIGN - 1))
-
 static size_t align_up(size_t n, size_t align) {
     return (n + (align - 1)) & ~(align - 1);
 }
@@ -54,11 +52,12 @@ void ba_arena_destroy(ba_arena *a) {
 
 void *ba_arena_alloc_aligned(ba_arena *a, size_t size, size_t align) {
     if (!a || size == 0 || !BA_IS_POW2(align)) return NULL;
-    size_t aligned = align_up(a->used, align);
-    if (aligned > a->capacity) return NULL;
-    if (size > a->capacity - aligned) return NULL;
-    void *ptr = a->buffer + aligned;
-    a->used = aligned + size;
+    uintptr_t cur = (uintptr_t)(a->buffer + a->used);
+    size_t rem = (size_t)(cur & ((uintptr_t)align - 1));
+    size_t pad = rem ? (align - rem) : 0;
+    if (pad > a->capacity - a->used || size > a->capacity - a->used - pad) return NULL;
+    void *ptr = a->buffer + a->used + pad;
+    a->used += pad + size;
     return ptr;
 }
 
@@ -99,8 +98,10 @@ struct ba_pool {
 
 ba_pool *ba_pool_create(size_t object_size, size_t count) {
     if (object_size == 0 || count == 0) return NULL;
+    if (object_size > SIZE_MAX - BA_DEFAULT_ALIGN) return NULL;
     size_t slot = align_up_default(object_size);
     if (slot < sizeof(void *)) slot = sizeof(void *);
+    if (count > SIZE_MAX / slot) return NULL;
 
     ba_pool *p = (ba_pool *)malloc(sizeof(ba_pool));
     if (!p) return NULL;
@@ -150,9 +151,11 @@ size_t ba_pool_object_size(const ba_pool *p) { return p ? p->object_size : 0; }
 /* ---------- Heap ---------- */
 
 typedef struct {
-    size_t size;
+    _Alignas(BA_DEFAULT_ALIGN) size_t size;
     int is_free;
 } block_header_t;
+
+_Static_assert(sizeof(block_header_t) % BA_DEFAULT_ALIGN == 0, "header alignment");
 
 typedef struct {
     block_header_t *prev;
@@ -166,6 +169,7 @@ typedef struct {
 struct ba_heap {
     uint8_t *buffer;
     size_t capacity;
+    size_t frontier;
     size_t used;
     size_t peak;
     block_header_t *free_head;
@@ -221,6 +225,7 @@ ba_heap *ba_heap_create(size_t capacity) {
         return NULL;
     }
     h->capacity = capacity;
+    h->frontier = 0;
     h->used = 0;
     h->peak = 0;
     h->free_head = NULL;
@@ -235,6 +240,7 @@ void ba_heap_destroy(ba_heap *h) {
 
 void *ba_heap_alloc(ba_heap *h, size_t size) {
     if (!h || size == 0) return NULL;
+    if (size > h->capacity || size > SIZE_MAX - BA_DEFAULT_ALIGN - HDR_SIZE) return NULL;
     size = align_up_default(size);
     if (size < LINK_SIZE) size = LINK_SIZE;
 
@@ -244,7 +250,8 @@ void *ba_heap_alloc(ba_heap *h, size_t size) {
     }
 
     if (curr) {
-        if (curr->size >= size + MIN_FREE_BLOCK) {
+        free_list_unlink(h, curr);
+        if (curr->size - size >= MIN_FREE_BLOCK) {
             block_header_t *split =
                 (block_header_t *)((uint8_t *)curr + HDR_SIZE + size);
             split->size = curr->size - size - HDR_SIZE;
@@ -253,7 +260,6 @@ void *ba_heap_alloc(ba_heap *h, size_t size) {
             free_list_push(h, split);
             h->used += HDR_SIZE + size;
         } else {
-            free_list_unlink(h, curr);
             h->used += HDR_SIZE + curr->size;
         }
         if (h->used > h->peak) h->peak = h->used;
@@ -261,10 +267,11 @@ void *ba_heap_alloc(ba_heap *h, size_t size) {
         return block_payload(curr);
     }
 
-    if (h->used + HDR_SIZE + size <= h->capacity) {
-        block_header_t *b = (block_header_t *)(h->buffer + h->used);
+    if (HDR_SIZE + size <= h->capacity - h->frontier) {
+        block_header_t *b = (block_header_t *)(h->buffer + h->frontier);
         b->size = size;
         b->is_free = 0;
+        h->frontier += HDR_SIZE + size;
         h->used += HDR_SIZE + size;
         if (h->used > h->peak) h->peak = h->used;
         return block_payload(b);
@@ -275,12 +282,14 @@ void *ba_heap_alloc(ba_heap *h, size_t size) {
 
 void ba_heap_free(ba_heap *h, void *ptr) {
     if (!h || !ptr) return;
+    if ((uint8_t *)ptr < h->buffer + HDR_SIZE ||
+        (uint8_t *)ptr >= h->buffer + h->capacity) return;
     block_header_t *b = block_from_payload(ptr);
     if (b->is_free) return;
 
     size_t original_size = b->size;
     size_t b_end = (size_t)((uint8_t *)b + HDR_SIZE + b->size - h->buffer);
-    if (b_end < h->used) {
+    if (b_end < h->frontier) {
         block_header_t *next = block_at(h->buffer, b_end);
         if (next->is_free) {
             free_list_unlink(h, next);
@@ -305,6 +314,8 @@ void *ba_heap_calloc(ba_heap *h, size_t count, size_t size) {
 void *ba_heap_realloc(ba_heap *h, void *ptr, size_t size) {
     if (!h) return NULL;
     if (!ptr) return ba_heap_alloc(h, size);
+    if ((uint8_t *)ptr < h->buffer + HDR_SIZE ||
+        (uint8_t *)ptr >= h->buffer + h->capacity) return NULL;
     if (size == 0) {
         ba_heap_free(h, ptr);
         return NULL;

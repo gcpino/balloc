@@ -3,8 +3,6 @@
 #include "test.h"
 
 int test_heap(void) {
-    int failed = 0;
-
     fprintf(stderr, "[heap] create/destroy\n");
     ba_heap *h = ba_heap_create(4096);
     BA_TEST_ASSERT_NOT_NULL(h);
@@ -71,11 +69,38 @@ int test_heap(void) {
     fprintf(stderr, "[heap] split creates usable remainder\n");
     h = ba_heap_create(8192);
     void *big = ba_heap_alloc(h, 4000);
-    (void)big;
+    BA_TEST_ASSERT_NOT_NULL(big);
+    ba_heap_free(h, big);
     void *small = ba_heap_alloc(h, 64);
     BA_TEST_ASSERT_NOT_NULL(small);
+    BA_TEST_ASSERT(small == big);
+    memset(small, 0xAA, 64);
     void *small2 = ba_heap_alloc(h, 64);
     BA_TEST_ASSERT_NOT_NULL(small2);
+    BA_TEST_ASSERT(small2 != small);
+    memset(small2, 0xBB, 64);
+    for (int i = 0; i < 64; i++) {
+        BA_TEST_ASSERT(((unsigned char *)small)[i] == 0xAA);
+    }
+    ba_heap_destroy(h);
+
+    fprintf(stderr, "[heap] bump after free does not overlap live block\n");
+    h = ba_heap_create(4096);
+    void *first = ba_heap_alloc(h, 128);
+    void *second = ba_heap_alloc(h, 128);
+    BA_TEST_ASSERT_NOT_NULL(first);
+    BA_TEST_ASSERT_NOT_NULL(second);
+    memset(second, 0x5A, 128);
+    ba_heap_free(h, first);
+    void *third = ba_heap_alloc(h, 256);
+    BA_TEST_ASSERT_NOT_NULL(third);
+    memset(third, 0xCC, 256);
+    for (int i = 0; i < 128; i++) {
+        BA_TEST_ASSERT(((unsigned char *)second)[i] == 0x5A);
+    }
+    ba_heap_free(h, second);
+    ba_heap_free(h, third);
+    BA_TEST_ASSERT_EQ_U(ba_heap_used(h), 0);
     ba_heap_destroy(h);
 
     fprintf(stderr, "[heap] exhaustion\n");
@@ -160,6 +185,5 @@ int test_heap(void) {
     BA_TEST_ASSERT_EQ_U(ba_heap_capacity(NULL), 0);
     BA_TEST_ASSERT_EQ_U(ba_heap_peak(NULL), 0);
 
-    (void)failed;
     return 0;
 }

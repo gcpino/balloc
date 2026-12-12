@@ -2,8 +2,6 @@
 #include "test.h"
 
 int test_pool(void) {
-    int failed = 0;
-
     fprintf(stderr, "[pool] create/destroy\n");
     ba_pool *p = ba_pool_create(64, 16);
     BA_TEST_ASSERT_NOT_NULL(p);
@@ -84,6 +82,5 @@ int test_pool(void) {
     BA_TEST_ASSERT_EQ_U(ba_pool_capacity(NULL), 0);
     BA_TEST_ASSERT_EQ_U(ba_pool_object_size(NULL), 0);
 
-    (void)failed;
     return 0;
 }

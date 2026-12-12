@@ -2,8 +2,6 @@
 #include "test.h"
 
 int test_arena(void) {
-    int failed = 0;
-
     fprintf(stderr, "[arena] create/destroy\n");
     ba_arena *a = ba_arena_create(1024);
     BA_TEST_ASSERT_NOT_NULL(a);
@@ -23,6 +21,7 @@ int test_arena(void) {
     BA_TEST_ASSERT_NOT_NULL(p1);
     BA_TEST_ASSERT_EQ_U(ba_arena_used(a), 64);
     BA_TEST_ASSERT_EQ_U(ba_arena_remaining(a), 1024 - 64);
+    ba_arena_destroy(a);
 
     fprintf(stderr, "[arena] alignment\n");
     a = ba_arena_create(1024);
@@ -83,6 +82,5 @@ int test_arena(void) {
     BA_TEST_ASSERT_EQ_U(ba_arena_remaining(NULL), 0);
     ba_arena_reset(NULL);
 
-    (void)failed;
     return 0;
 }

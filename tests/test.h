@@ -3,7 +3,6 @@
 
 #include <stdio.h>
 
-extern int g_tests_run;
 extern int g_tests_failed;
 
 #define BA_TEST_ASSERT(cond) do { \
